@@ -5,6 +5,9 @@
 import "./src/env.js";
 
 /** @type {import("next").NextConfig} */
-const config = {};
+const config = {
+  // Hide the floating Next.js dev-mode badge in the bottom-left corner.
+  devIndicators: false,
+};
 
 export default config;
