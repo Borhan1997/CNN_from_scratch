@@ -1,13 +1,17 @@
 /* eslint-disable @typescript-eslint/prefer-nullish-coalescing */
 "use client";
 
+import { Upload } from "lucide-react";
 import { useState } from "react";
 import ColorScale from "~/components/ColorScale";
+import ExampleSounds, { type ExampleSound } from "~/components/ExampleSounds";
 import FeatureMap from "~/components/FeatureMap";
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "~/components/ui/card";
 import { Progress } from "~/components/ui/progress";
+import { arrayBufferToBase64 } from "~/lib/audio";
+import MicRecorder from "~/components/MicRecorder";
 import Waveform from "~/components/Waveform";
 
 interface Prediction {
@@ -120,56 +124,64 @@ export default function HomePage() {
   const [isLoading, setIsLoading] = useState(false);
   const [fileName, setFileName] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [activeExample, setActiveExample] = useState<string | null>(null);
 
-  const handleFileChange = async(
-    event: React.ChangeEvent<HTMLInputElement>
-  ) => {
-    const file = event.target.files?.[0];
-    if(!file) return;
-
-    setFileName(file.name);
+  const analyze = async (label: string, load: () => Promise<ArrayBuffer>) => {
+    setFileName(label);
     setIsLoading(true);
     setError(null);
     setVizData(null);
 
-    const reader = new FileReader();
-    reader.readAsArrayBuffer(file);
-    reader.onload = async () => {
-      try {
-        const arrayBuffer = reader.result as ArrayBuffer;
-        const base64String = btoa(new Uint8Array(arrayBuffer).reduce((data, byte) => data + String.fromCharCode(byte),
-            "",
-          ),
-        );
+    try {
+      const base64String = arrayBufferToBase64(await load());
 
-        const response = await fetch(
-          "https://bhleiss--cnn-from-scratch-inference-audioclassifier-inference.modal.run",
-          {
-            method: "POST",
-            headers: {"Content-Type": "application/json"},
-            body: JSON.stringify({audio_data: base64String}),
-          },
-        );
+      const response = await fetch(
+        "https://bhleiss--cnn-from-scratch-inference-audioclassifier-inference.modal.run",
+        {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({audio_data: base64String}),
+        },
+      );
 
-        if(!response.ok){
-          throw new Error(`API error ${response.statusText}`);
-        }
-
-        // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
-        const data: ApiResponse = await response.json();
-        setVizData(data);
-      } catch(err) {
-        setError(
-          err instanceof Error ? err.message : "Unknown Error Occured",
-        );
-      } finally {
-        setIsLoading(false);
+      if(!response.ok){
+        throw new Error(`API error ${response.statusText}`);
       }
-    };
-    reader.onerror = () => {
-      setError("Failed to read the file.")
+
+      // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
+      const data: ApiResponse = await response.json();
+      setVizData(data);
+    } catch(err) {
+      setError(
+        err instanceof Error ? err.message : "Unknown Error Occured",
+      );
+    } finally {
       setIsLoading(false);
     }
+  };
+
+  const handleFileChange = async (
+    event: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = event.target.files?.[0];
+    if(!file) return;
+    event.target.value = ""; // allow re-selecting the same file later
+    setActiveExample(null);
+    await analyze(file.name, () => file.arrayBuffer());
+  };
+
+  const handleExample = async (example: ExampleSound) => {
+    setActiveExample(example.id);
+    await analyze(`${example.label} (example)`, async () => {
+      const res = await fetch(`/samples/${example.id}.wav`);
+      if (!res.ok) throw new Error("Could not load the example clip.");
+      return res.arrayBuffer();
+    });
+  };
+
+  const handleRecording = async (wav: ArrayBuffer) => {
+    setActiveExample(null);
+    await analyze("Microphone recording", async () => wav);
   };
 
   const {main, internals} = vizData ? splitLayers(vizData?.visualization) : {main: [], internals: {}};
@@ -179,35 +191,63 @@ export default function HomePage() {
       <div className="mx-auto max-w-[100%]">
         <div className="mb-12 text-center">
           <h1 className="mb-4 text-4xl font-light tracking-tight text-stone-900">
-            CNN Audio Visualizer
+            Neural Ear
           </h1>
-          <p className="text-md mb-8 text-stone-600">
-            Upload a WAV file to see the Model&apos;s predictions and feature maps
+          <p className="text-md mx-auto mb-8 max-w-xl text-stone-600">
+            A CNN built from scratch that classifies environmental sounds and
+            shows what it sees, layer by layer. Pick an example, record your own
+            sound, or upload a WAV file.
           </p>
-          <div className="flex flex-col items-center">
-            <div className="relative inline-block">
-              <input 
-                type="file"
-                accept=".wav"
-                id="file-upload"
-                onChange={handleFileChange}
-                disabled={isLoading}
-                className="absolute inset-0 w-full cursor-pointer opacity-0"
-              />
-              <Button 
-                disabled={isLoading}
-                className="border-stone-300"
-                variant="outline"
-                size="lg"
-              >
-                {isLoading ? "Analysing..." : "Choose File"}
-              </Button>
+
+          <div className="mx-auto max-w-3xl">
+            <p className="mb-3 text-xs font-medium tracking-wide text-stone-500 uppercase">
+              Try an example
+            </p>
+            <ExampleSounds
+              onSelect={handleExample}
+              activeId={activeExample}
+              disabled={isLoading}
+            />
+
+            <div className="my-6 flex items-center gap-4 text-xs tracking-wide text-stone-400 uppercase">
+              <span className="h-px flex-1 bg-stone-200" />
+              or use your own sound
+              <span className="h-px flex-1 bg-stone-200" />
             </div>
 
-            {fileName && (
-              <Badge 
+            <div className="flex flex-col items-center justify-center gap-3 sm:flex-row sm:items-start">
+              <MicRecorder onRecorded={handleRecording} disabled={isLoading} />
+              <div className="relative inline-block">
+                <input
+                  type="file"
+                  accept=".wav"
+                  id="file-upload"
+                  onChange={handleFileChange}
+                  disabled={isLoading}
+                  className="absolute inset-0 w-full cursor-pointer opacity-0"
+                />
+                <Button
+                  disabled={isLoading}
+                  className="min-w-52 border-stone-300"
+                  variant="outline"
+                  size="lg"
+                >
+                  <Upload className="size-4" />
+                  Upload a WAV file
+                </Button>
+              </div>
+            </div>
+
+            {isLoading && (
+              <p className="mt-6 animate-pulse text-sm text-stone-600">
+                Analysing {fileName}… the first request can take a few seconds
+                while the GPU wakes up.
+              </p>
+            )}
+            {fileName && !isLoading && (
+              <Badge
                 variant="secondary"
-                className="mt-4 bg-stone-200 text-stone-700"
+                className="mt-6 bg-stone-200 text-stone-700"
               >
                 {fileName}
               </Badge>
@@ -323,6 +363,18 @@ export default function HomePage() {
             </Card>
           </div>
         )}
+        <footer className="mt-16 text-center text-xs text-stone-400">
+          Example clips from the{" "}
+          <a
+            href="https://github.com/karolpiczak/ESC-50"
+            target="_blank"
+            rel="noreferrer"
+            className="underline hover:text-stone-600"
+          >
+            ESC-50 dataset
+          </a>{" "}
+          (CC BY-NC 4.0), taken from the validation fold the model never trained on.
+        </footer>
       </div>
     </main>
   );
